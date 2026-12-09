@@ -19,42 +19,40 @@ The latest version of the arcade machine can be tested here : https://vrchat.com
 
 # Installation
 
-Before importing this asset, make sure you have imported
-- The latest version of VRCSDK3
-- UdonSharp
-- TextMeshPro
+This fork targets Unity **2022.3.22f1** and VRChat Worlds SDK **3.10.6**. Create or update a Worlds project in VRChat Creator Companion. The Worlds SDK supplies UdonSharp and brings in TextMesh Pro.
 
-Installation steps :
-- If you have already imported the arcade machine previously, delete the MyroP/Arcade folder before continuing
-- Get the latest release from https://github.com/MyroG/MyroP-s-Arcade-Machine/releases, download the .unitypackage file, and install it into your project.
-- In the folder MyroP/Arcade you can find 3 prefabs "ArcadeHeliCave", "ArcadeMelonGame" and "SharedScoreboard"
-    - If you want to add the "HeliCave" game into your world, just drag&drop it into your scene.
-    - If you want to add the Melon game into your world, just drag&drop it into your scene.
-    - If you want to have a scoreboard, drag&drop the "SharedScoreboard" prefab into the scene, then select the your acade machine in the scene, and set the "Shared Scoreboard Prefab" field. Multiple arcade machines can share the same scoreboard, but make sure to use a different scoreboard for two different game
-- make sure to read the next paragraph if you want to add multiple arcade machines in your world.
-- The spawn point should not be too close to the arcade machine!
-- Done
+1. Import or check out this repository under your Unity project's `Assets/MyroP/Arcade` folder. Keep the included Unity `.meta` files with their assets.
+2. Add `ArcadeHeliCave` or `ArcadeMelonGame` to the scene. Keep the world spawn outside the cabinet's proximity trigger.
+3. For shared scores, place one `SharedScoreboard` prefab in the scene per game. Assign the scene instance to **Shared Scoreboard Prefab** on each cabinet for that game. An unassigned cabinet uses its built-in scoreboard.
+4. Run **Tools â†’ MyroP Arcade â†’ Validate Open Scenes**. Open the VRChat SDK panel and use **Build & Test** to check the placement, screen, and controls in your world.
 
-### Adding multiple arcade machines
+## Cabinet settings
 
-It is possible to add multiple arcade machines in the same world, but it's unfortunately not as straighforward as just copy/pasting the arcade machine.
-The arcade machine uses a Render texture to render the game, and render textures are unique for each camera, since each arcade machine has a separate camera the render texture needs to be duplicated :
-- In the folder `MyroP/Arcade/RenderTextures`, duplicate a Render texture. You can duplicate a render texture with the Ctrl+D shortcut, or in the Windows file explorer.
-- In the root prefab, drag&drop the render texture in the `Render texture to use` property field, see the next paragraph if you cannot find the setting.
+Duplicate a configured cabinet in the Hierarchy to add another. Each copy uses an independent render texture by default, even when the copies reference the same template asset.
 
-### Settings
+- **Render Texture To Use** supplies the format and default resolution. The supplied templates are 640 Ã— 480.
+- **Render Texture Resolution** sets a per-cabinet override. Leave both axes at zero to use the template size.
+- **Use Assigned Render Texture Directly** preserves direct rendering into a particular asset for external displays or integrations. Give each direct-writing cabinet a distinct target.
+- **Screen Shader Emission Property Name** is the custom material's emission texture field. The default is `_EmissionMap`. Leave it empty if the material uses only its main texture.
+- **Music** is optional. Assign your own audio clip.
+- **Game Duration** applies to HeliCave and uses seconds. Set it to zero for an untimed game.
 
-![Settings](https://github.com/MyroG/MyroP-s-Arcade-Machine/blob/master/Doc/settings.png)
+## Persistent personal bests
 
-There are three settings :
-- Render texture to use : If you want to duplicate the arcade machine, make sure to set a new render texture in that field
+Shared and built-in scoreboards default to instance scores. On a scene scoreboard, set **Persistent Personal Bests** to **Melon** or **HeliCave** to switch its display to saved personal bests. Assign every cabinet that should contribute to that scoreboard to the same scene instance.
 
-- Music : There are no soundtracks included in this prefab as it is difficult to find a soundtrack that can be shared on GitHub, but feel free to set your own sountrack, the music will be played when a game is running.
-- Screen shader emission property name : If you decide to use a custom shader on your screen, you can change the keyword here so that the render texture still gets applied on the material. Leave it blank if you only want the render texture to affect the main texture.
-- Scoreboard :  that is shared between 
+VRChat PlayerData stores one personal best per game under `myrop.arcade.v1.melon.best` and `myrop.arcade.v1.helicave.best`. A persistent board shows the records available for players currently in the instance after their data restores. It may change when players arrive or leave. Personal bests follow each player on later visits to the same world.
 
-The ArcadeHeliCave prefab also has one additional setting :
-- Duration : How long the game should last in seconds.
+[VRChat PlayerData documentation](https://creators.vrchat.com/worlds/udon/persistence/player-data/)
+
+## Updating an existing installation
+
+1. Update the Arcade assets in place and retain the existing asset GUIDs. Keep your scene prefab overrides, render textures, cabinet meshes, and materials.
+2. Leave existing render texture assignments in place as templates. Enable **Use Assigned Render Texture Directly** on cabinets whose output is read directly from an asset by another system.
+3. Keep a separate shared scoreboard for each game. Existing instance scores are temporary. Persistent personal bests start collecting when you enable the option.
+4. Recompile UdonSharp programs and validate the scene. Check a duplicated cabinet and verify both screens render independently.
+
+See [the changelog](CHANGELOG.md) and [the modernization audit](Doc/ModernizationAudit.md) for implementation details, validation results, and the multiplayer test procedure.
 
 # License
 

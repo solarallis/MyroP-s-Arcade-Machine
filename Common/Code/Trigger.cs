@@ -18,9 +18,17 @@ namespace myro.arcade
 		private bool _cameraEnabled;
 		private bool _inArea;
 		private bool _waitingForGameEnd;
+		private bool _configured;
 
 		void Start()
 		{
+			_configured = MainGameInstance != null && Toggleable != null;
+			if (!_configured)
+			{
+				Debug.LogWarning("MyroP Arcade proximity trigger needs its game and toggleable root assigned.", this);
+				return;
+			}
+
 			_melonGame = MainGameInstance.GetComponent<MelonGameLoop>();
 			_heliGame = MainGameInstance.GetComponent<MainGame>();
 			_camera = Toggleable.GetComponentInChildren<Camera>(true);
@@ -30,7 +38,7 @@ namespace myro.arcade
 
 		public override void OnPlayerTriggerEnter(VRCPlayerApi player)
 		{
-			if (player.isLocal)
+			if (_configured && player.isLocal)
 			{
 				_inArea = true;
 				Toggleable.SetActive(true);
@@ -42,7 +50,7 @@ namespace myro.arcade
 
 		public override void OnPlayerTriggerExit(VRCPlayerApi player)
 		{
-			if (player.isLocal)
+			if (_configured && player.isLocal)
 			{
 				_inArea = false;
 				MainGameInstance.SendCustomEvent("OnPlayerExitedArea");

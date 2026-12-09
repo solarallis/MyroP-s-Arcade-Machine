@@ -43,4 +43,30 @@ The nominal Melon request rate is five per second. A 12-byte position, 16-byte r
 5. Profile a quiet scene, the same scene with idle cabinets, and one and two active cabinets. Record frame times, GC allocations, camera draws, render texture memory, and per-object Udon bytes and sends with the VRChat network stats/debug views. Keep hardware, platform, scene, and cabinet count constant across before/after runs.
 6. Once personal best persistence is implemented, leave and revisit the world with two players. Check that data is read after restoration, that scores are independent by game, and that multiple cabinets contribute to the same game's records.
 
-The static inspection and GUID scan were performed in this checkout. Actual VRChat gameplay, headset input, latency, serialized byte counts, and CPU/GPU performance have yet to be measured.
+## Validation results
+
+- The static review and serialized GUID scan ran on the original checkout. Unity 2022.3.22f1 compiled the arcade programs with the installed Worlds SDK and UdonSharp in an isolated copy of the host project.
+- The isolated ClientSim smoke test started both games, dropped the held Melon fruit, confirmed that out-of-area cabinets start inactive and HeliCave defers its pawn, and verified that two copies of the Melon prefab receive distinct render texture objects. The scene validator reported zero issues across four cabinet instances.
+- Additional ClientSim checks preserved two equal runs submitted through the parameterized network entry point, reconciled a spectator sample from four fruit IDs to two, and wrote a HeliCave best of 500 to local PlayerData. The scoreboard check used one simulated client and the persistence check covered a write after restoration. Distinct-player submissions and restoration across live world visits still need testing.
+- The numerical HeliCave check modeled the original and new flight and scoring formulas for one second of held input. The original result changed from 0.90625 units and 15.5 points at 30 FPS to 4.46875 units and 72.5 points at 144 FPS. Its 60 FPS result was 1.84375 units and 30.5 points. The fixed-step formula matched the 60 FPS result at 50, 60, and 100 simulation steps per second.
+
+## Performance changes from source review
+
+| Operation | Baseline | Modernized |
+| --- | --- | --- |
+| Melon array allocations at a steady fruit count | Three arrays per snapshot request | Snapshot arrays reused once sized |
+| Melon snapshot fields per fruit | 30 bytes in the source representation | 34 bytes including a stable Int32 fruit ID. The nominal request interval remains 0.2 seconds. |
+| HeliCave first idle frame | 38 walls and a pawn initialized by the default cabinet | Spawn deferred until first use or a nearby spectator needs the objects |
+| HeliCave wall transforms during movement | Position, scale, and rotation repeatedly written for each wall | Only position changes during travel. The other transforms update when placing or recycling walls. |
+| Duplicated default cabinet screens | Both cameras could write to the same assigned asset | Each cabinet gets a separate target and uses the template's resolution by default |
+
+These counts describe the code paths and field sizes. Collect transmitted bytes, managed allocations, and CPU/GPU timings on the target VRChat platforms using the procedure above.
+
+## Remaining validation and known limits
+
+- Run a multi-client VRChat test for simultaneous scores from distinct players, late joins, owner disconnects and transfer, persistence across visits, and desktop and VR controls. ClientSim smoke tests use one simulated client and do not reproduce VRChat network delivery.
+- Melon recovers an abandoned run by returning the cabinet to game over so another player can start. The previous owner's live Rigidbody simulation is local to that client.
+- HeliCave flight is fixed-step. Its spectator cave is reconstructed locally from the round seed, so joining in the middle of a round or after a pause can show a different wall sequence from the active player's.
+- The instance scoreboard keeps up to 64 runs. Persistent mode tracks available personal bests for current players. Standard VRChat ownership and caller checks cover ordinary gameplay and score attribution. As with other client-authoritative Udon games, this is not anti-cheat.
+- The texture and host-scene lighting references noted above still need inspection in Unity. The original materials and licenses are retained.
+- Fruit pooling and VPM packaging were evaluated as follow-up work. The current installation path uses the supplied Unity assets with their existing GUIDs.
