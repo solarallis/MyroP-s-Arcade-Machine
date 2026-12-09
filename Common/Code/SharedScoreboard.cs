@@ -1,16 +1,27 @@
 using UdonSharp;
 using UnityEngine;
 using VRC.SDK3.Data;
+using VRC.SDK3.Persistence;
 using VRC.SDK3.UdonNetworkCalling;
 using VRC.SDKBase;
 using VRC.Udon.Common;
 
 namespace myro.arcade
 {
+	public enum ArcadeGame
+	{
+		None,
+		Melon,
+		HeliCave
+	}
+
 	[UdonBehaviourSyncMode(BehaviourSyncMode.Manual)]
 	public class SharedScoreboard : UdonSharpBehaviour
 	{
 		private const int MaxScores = 64;
+
+		[Tooltip("Optionally display saved personal bests from players in this instance for one game.")]
+		public ArcadeGame PersistentPersonalBests;
 
 		[UdonSynced]
 		private string _syncedScoreboard = "[]";
@@ -19,6 +30,10 @@ namespace myro.arcade
 		private DataList _observedRuns = new DataList();
 		private DataList _connectedScoreboards = new DataList();
 		private bool _serializationRetryScheduled;
+		private DataList _restoredPlayers = new DataList();
+		private DataDictionary _availableBests = new DataDictionary();
+		private DataList _persistentRanking = new DataList();
+		private long _pendingPersonalBest = -1;
 
 		public void RegisterBehaviour(UdonSharpBehaviour behaviour)
 		{
@@ -28,13 +43,104 @@ namespace myro.arcade
 
 		public DataList GetRanking()
 		{
-			return _ranking;
+			return PersistentPersonalBests == ArcadeGame.None ? _ranking : _persistentRanking;
+		}
+
+		public void SaveLocalBest(ArcadeGame game, long score)
+		{
+			if (PersistentPersonalBests != game || game == ArcadeGame.None || score < 0)
+				return;
+
+			if (score > _pendingPersonalBest)
+				_pendingPersonalBest = score;
+
+			VRCPlayerApi localPlayer = Networking.LocalPlayer;
+			if (Utilities.IsValid(localPlayer) && _restoredPlayers.Contains(localPlayer.playerId))
+				WritePendingBest(localPlayer);
+		}
+
+		private string PersistenceKey()
+		{
+			return PersistentPersonalBests == ArcadeGame.Melon
+				? "myrop.arcade.v1.melon.best"
+				: "myrop.arcade.v1.helicave.best";
+		}
+
+		private void WritePendingBest(VRCPlayerApi localPlayer)
+		{
+			if (_pendingPersonalBest < 0)
+				return;
+
+			string key = PersistenceKey();
+			if (!PlayerData.TryGetLong(localPlayer, key, out long best) || _pendingPersonalBest > best)
+				PlayerData.SetLong(key, _pendingPersonalBest);
+
+			_pendingPersonalBest = -1;
+		}
+
+		public override void OnPlayerRestored(VRCPlayerApi player)
+		{
+			if (PersistentPersonalBests == ArcadeGame.None)
+				return;
+
+			if (!_restoredPlayers.Contains(player.playerId))
+				_restoredPlayers.Add(player.playerId);
+
+			if (player.isLocal)
+				WritePendingBest(player);
+
+			UpdateAvailableBest(player);
+		}
+
+		public override void OnPlayerDataUpdated(VRCPlayerApi player, PlayerData.Info[] infos)
+		{
+			if (PersistentPersonalBests != ArcadeGame.None && _restoredPlayers.Contains(player.playerId))
+				UpdateAvailableBest(player);
+		}
+
+		public override void OnPlayerLeft(VRCPlayerApi player)
+		{
+			_restoredPlayers.Remove(player.playerId);
+			if (_availableBests.Remove(player.playerId))
+				RefreshPersistentRanking();
+		}
+
+		private void UpdateAvailableBest(VRCPlayerApi player)
+		{
+			int id = player.playerId;
+			if (!PlayerData.TryGetLong(player, PersistenceKey(), out long best))
+			{
+				if (_availableBests.Remove(id))
+					RefreshPersistentRanking();
+				return;
+			}
+
+			string score = best.ToString();
+			if (_availableBests.TryGetValue(id, out DataToken oldEntry) && oldEntry.DataList[2].String == score)
+				return;
+
+			DataList entry = new DataList();
+			entry.Add(id.ToString());
+			entry.Add(player.displayName);
+			entry.Add(score);
+			_availableBests[id] = entry;
+			RefreshPersistentRanking();
+		}
+
+		private void RefreshPersistentRanking()
+		{
+			_persistentRanking.Clear();
+			DataList entries = _availableBests.GetValues();
+			for (int i = 0; i < entries.Count; i++)
+				InsertRanked(_persistentRanking, entries[i].DataList);
+
+			RefreshDisplays();
 		}
 
 		public void RecordFinishedRun(GameObject cabinet, long score, long finishedAt)
 		{
 			VRCPlayerApi player = NetworkCalling.CallingPlayer;
-			if (!NetworkCalling.InNetworkCall || !Utilities.IsValid(player)
+			if (PersistentPersonalBests != ArcadeGame.None || !NetworkCalling.InNetworkCall || !Utilities.IsValid(player)
 				|| !Networking.IsOwner(player, cabinet) || score < 0 || finishedAt <= 0)
 				return;
 

@@ -564,8 +564,7 @@ namespace myro.arcade
 
 				if (duration > 0 && _timePlayed >= duration)
 				{
-					SendCustomNetworkEvent(NetworkEventTarget.All, nameof(SubmitFinishedRun),
-						(long)_currentScore, Networking.GetNetworkDateTime().Ticks);
+					PublishFinishedScore((long)_currentScore);
 					_gameState = GameState.FINISH;
 					_inputBlocked = true;
 					SendCustomEventDelayedSeconds(nameof(UnlockControls), 2.0f);
@@ -608,13 +607,28 @@ namespace myro.arcade
 			MoveFirstWallToLast();
 		}
 
+		private SharedScoreboard FindScoreboard()
+		{
+			SharedScoreboard board = GameSettingsInstance.SharedScoreboardPrefab;
+			return board ? board : GetComponentInChildren<SharedScoreboard>(true);
+		}
+
+		private void PublishFinishedScore(long score)
+		{
+			SharedScoreboard board = FindScoreboard();
+			if (!board)
+				return;
+
+			if (board.PersistentPersonalBests != ArcadeGame.None)
+				board.SaveLocalBest(ArcadeGame.HeliCave, score);
+			else
+				SendCustomNetworkEvent(NetworkEventTarget.All, nameof(SubmitFinishedRun), score, Networking.GetNetworkDateTime().Ticks);
+		}
+
 		[NetworkCallable(maxEventsPerSecond: 2)]
 		public void SubmitFinishedRun(long score, long finishedAt)
 		{
-			SharedScoreboard board = GameSettingsInstance.SharedScoreboardPrefab;
-			if (!board)
-				board = GetComponentInChildren<SharedScoreboard>(true);
-
+			SharedScoreboard board = FindScoreboard();
 			if (board)
 				board.RecordFinishedRun(gameObject, score, finishedAt);
 		}

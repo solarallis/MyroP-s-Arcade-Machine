@@ -531,12 +531,27 @@ namespace myro.arcade
 			}
 
 			if (_score > 32)
-			{
-				SendCustomNetworkEvent(NetworkEventTarget.All, nameof(SubmitFinishedRun),
-					(long)_score, Networking.GetNetworkDateTime().Ticks);
-			}
+				PublishFinishedScore(_score);
 
 			RequestSerialization();
+		}
+
+		private SharedScoreboard FindScoreboard()
+		{
+			SharedScoreboard board = MelonGameSettingsInstance.SharedScoreboardPrefab;
+			return board ? board : GetComponentInChildren<SharedScoreboard>(true);
+		}
+
+		private void PublishFinishedScore(long score)
+		{
+			SharedScoreboard board = FindScoreboard();
+			if (!board)
+				return;
+
+			if (board.PersistentPersonalBests != ArcadeGame.None)
+				board.SaveLocalBest(ArcadeGame.Melon, score);
+			else
+				SendCustomNetworkEvent(NetworkEventTarget.All, nameof(SubmitFinishedRun), score, Networking.GetNetworkDateTime().Ticks);
 		}
 
 		[NetworkCallable(maxEventsPerSecond: 2)]
@@ -545,10 +560,7 @@ namespace myro.arcade
 			if (score <= 32)
 				return;
 
-			SharedScoreboard board = MelonGameSettingsInstance.SharedScoreboardPrefab;
-			if (!board)
-				board = GetComponentInChildren<SharedScoreboard>(true);
-
+			SharedScoreboard board = FindScoreboard();
 			if (board)
 				board.RecordFinishedRun(gameObject, score, finishedAt);
 		}
