@@ -46,6 +46,7 @@ The nominal Melon request rate is five per second. A 12-byte position, 16-byte r
 ## Validation results
 
 - The static review and serialized GUID scan ran on the original checkout. Unity 2022.3.22f1 compiled the arcade programs with the installed Worlds SDK and UdonSharp in an isolated copy of the host project.
+- The VRChat Worlds SDK validated and exported a local Windows world bundle containing the four test cabinets.
 - The isolated ClientSim smoke test started both games, dropped the held Melon fruit, confirmed that out-of-area cabinets start inactive and HeliCave defers its pawn, and verified that two copies of the Melon prefab receive distinct render texture objects. The scene validator reported zero issues across four cabinet instances.
 - Additional ClientSim checks preserved two equal runs submitted through the parameterized network entry point, reconciled a spectator sample from four fruit IDs to two, and wrote a HeliCave best of 500 to local PlayerData. The scoreboard check used one simulated client and the persistence check covered a write after restoration. Distinct-player submissions and restoration across live world visits still need testing.
 - The numerical HeliCave check modeled the original and new flight and scoring formulas for one second of held input. The original result changed from 0.90625 units and 15.5 points at 30 FPS to 4.46875 units and 72.5 points at 144 FPS. Its 60 FPS result was 1.84375 units and 30.5 points. The fixed-step formula matched the 60 FPS result at 50, 60, and 100 simulation steps per second.
@@ -64,7 +65,7 @@ These counts describe the code paths and field sizes. Collect transmitted bytes,
 
 ## Remaining validation and known limits
 
-- Run a multi-client VRChat test for simultaneous scores from distinct players, late joins, owner disconnects and transfer, persistence across visits, and desktop and VR controls. ClientSim smoke tests use one simulated client and do not reproduce VRChat network delivery.
+- The local VRChat launch was skipped because another VRChat client was already active. Run a multi-client VRChat test for simultaneous scores from distinct players, late joins, owner disconnects and transfer, persistence across visits, and desktop and VR controls. ClientSim exercised one simulated client.
 - Melon recovers an abandoned run by returning the cabinet to game over so another player can start. The previous owner's live Rigidbody simulation is local to that client.
 - HeliCave flight is fixed-step. Its spectator cave is reconstructed locally from the round seed, so joining in the middle of a round or after a pause can show a different wall sequence from the active player's.
 - The instance scoreboard keeps up to 64 runs. Persistent mode tracks available personal bests for current players. Standard VRChat ownership and caller checks cover ordinary gameplay and score attribution. As with other client-authoritative Udon games, this is not anti-cheat.
