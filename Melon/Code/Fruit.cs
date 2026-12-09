@@ -13,6 +13,7 @@ namespace myro.arcade
 		public CapsuleCollider FruitCollider;
 
 		private short _rank = 0;
+		internal int SnapshotId;
 
 		private MelonGameLoop _melonGameLoopInstance;
 

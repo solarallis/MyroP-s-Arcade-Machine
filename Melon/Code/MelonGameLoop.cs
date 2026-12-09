@@ -7,6 +7,7 @@ using VRC.SDK3.Data;
 using VRC.SDK3.UdonNetworkCalling;
 using VRC.SDKBase;
 using VRC.Udon;
+using VRC.Udon.Common;
 using VRC.Udon.Common.Interfaces;
 
 namespace myro.arcade
@@ -35,7 +36,21 @@ namespace myro.arcade
 		public AudioClip Combo;
 
 		private Fruit _currentFruit;
-		private DataList _instantiatedFruits;
+		private DataList _instantiatedFruits = new DataList();
+		private bool _localSession;
+		private bool _syncScheduled;
+		private bool _finishRetryScheduled;
+		private int _nextFruitId;
+
+		private DataDictionary _spectatorFruits = new DataDictionary();
+		private int[] _displayedIds = new int[0];
+		private Fruit[] _displayedFruits = new Fruit[0];
+		private Vector3[] _interpolationPositions = new Vector3[0];
+		private Quaternion[] _interpolationRotations = new Quaternion[0];
+		private int _displayedGeneration = -1;
+		private float _lastSnapshotTime;
+		private float _interpolationDuration;
+		private bool _interpolating;
 
 		private const float SYNCING_RATE = 0.2f;
 		private int _combo;
@@ -44,7 +59,7 @@ namespace myro.arcade
 		private bool _joystickGrabbed;
 
 		[UdonSynced]
-		private GameState _gameState;
+		private GameState _gameState = GameState.FINISH;
 
 		[UdonSynced]
 		private int _score;
@@ -53,18 +68,23 @@ namespace myro.arcade
 		private short _nextRank;
 
 		[UdonSynced]
-		private Vector3[] _positionFruits;
+		private int _gameGeneration;
 
 		[UdonSynced]
-		private Quaternion[] _rotationFruits;
+		private int[] _fruitIds = new int[0];
 
 		[UdonSynced]
-		private short[] _rankFruits;
+		private Vector3[] _positionFruits = new Vector3[0];
+
+		[UdonSynced]
+		private Quaternion[] _rotationFruits = new Quaternion[0];
+
+		[UdonSynced]
+		private short[] _rankFruits = new short[0];
 
 		void Start()
 		{
-			_gameState = GameState.FINISH;
-			GameOver();
+			UpdateUI();
 		}
 
 		private short UpdateNextFruitViewAndReturnCurrentRank()
@@ -109,23 +129,36 @@ namespace myro.arcade
 
 		private void StartGame()
 		{
-			if (_instantiatedFruits != null)
-			{
-				for (int i = 0; i < _instantiatedFruits.Count; i++)
-				{
-					Fruit fruit = (Fruit)_instantiatedFruits[i].Reference;
-					if (fruit)
-						Destroy(fruit.gameObject);
-				}
-			}
-			_instantiatedFruits = new DataList();
+			if (!Networking.IsOwner(gameObject))
+				return;
 
+			ClearLocalFruits();
+			ClearSpectatorFruits();
+			_localSession = true;
+			_gameGeneration++;
+			_nextFruitId = 0;
 			_score = 0;
 			_gameState = GameState.PLAY;
 			NewFruit();
-			SyncingLoop();
+			RequestSerialization();
+			ScheduleSync();
 			UpdateUIState();
 			Music.Play();
+		}
+
+		private void ClearLocalFruits()
+		{
+			for (int i = 0; i < _instantiatedFruits.Count; i++)
+			{
+				Fruit fruit = (Fruit)_instantiatedFruits[i].Reference;
+				if (fruit)
+				{
+					fruit.gameObject.SetActive(false);
+					Destroy(fruit.gameObject);
+				}
+			}
+			_instantiatedFruits.Clear();
+			_currentFruit = null;
 		}
 
 		public void AddToScore(int points)
@@ -136,31 +169,69 @@ namespace myro.arcade
 
 		#region Events and syncing
 
-		/// <summary>
-		/// This looping method should only be called by the owner, it syncs the data
-		/// </summary>
-		public void SyncingLoop()
+		private void ScheduleSync()
 		{
-			if (_gameState == GameState.FINISH || _instantiatedFruits == null || !Networking.IsOwner(gameObject))
+			if (_syncScheduled)
 				return;
 
+			_syncScheduled = true;
+			SendCustomEventDelayedSeconds(nameof(_SyncingLoop), SYNCING_RATE);
+		}
+
+		public void _SyncingLoop()
+		{
+			_syncScheduled = false;
+			if (_localSession && _gameState == GameState.PLAY && Networking.IsOwner(gameObject))
+			{
+				RequestSerialization();
+				ScheduleSync();
+			}
+		}
+
+		public override void OnPreSerialization()
+		{
+			if (!_localSession)
+				return;
+
+			for (int i = _instantiatedFruits.Count - 1; i >= 0; i--)
+			{
+				Fruit fruit = (Fruit)_instantiatedFruits[i].Reference;
+				if (!fruit)
+					_instantiatedFruits.RemoveAt(i);
+			}
 			int length = _instantiatedFruits.Count;
-			_positionFruits = new Vector3[length];
-			_rotationFruits = new Quaternion[length];
-			_rankFruits = new short[length];
+			if (_fruitIds.Length != length)
+			{
+				_fruitIds = new int[length];
+				_positionFruits = new Vector3[length];
+				_rotationFruits = new Quaternion[length];
+				_rankFruits = new short[length];
+			}
 
 			for (int i = 0; i < length; i++)
 			{
 				Fruit fruit = (Fruit)_instantiatedFruits[i].Reference;
-				if (!fruit)
-					return;
-
+				_fruitIds[i] = fruit.SnapshotId;
 				_positionFruits[i] = fruit.transform.localPosition;
 				_rotationFruits[i] = fruit.transform.localRotation;
 				_rankFruits[i] = fruit.GetRank();
 			}
-			RequestSerialization();
-			SendCustomEventDelayedSeconds(nameof(SyncingLoop), SYNCING_RATE);
+		}
+
+		public override void OnPostSerialization(SerializationResult result)
+		{
+			if (!result.success && _gameState == GameState.FINISH && !_finishRetryScheduled && Networking.IsOwner(gameObject))
+			{
+				_finishRetryScheduled = true;
+				SendCustomEventDelayedSeconds(nameof(_RetryFinishSync), 1f);
+			}
+		}
+
+		public void _RetryFinishSync()
+		{
+			_finishRetryScheduled = false;
+			if (_gameState == GameState.FINISH && Networking.IsOwner(gameObject))
+				RequestSerialization();
 		}
 
 		/// <summary>
@@ -168,19 +239,19 @@ namespace myro.arcade
 		/// </summary>
 		public void PlayerPickedUpJoystick()
 		{
+			if (NetworkCalling.InNetworkCall)
+				return;
+
 			if (!Networking.IsOwner(gameObject))
 			{
 				Networking.SetOwner(Networking.LocalPlayer, gameObject);
 				StartGame();
 			}
+			if (!Networking.IsOwner(gameObject))
+				return;
+
 			_joystickGrabbed = true;
 			RequestSerialization();
-
-			/*WaitMessage.SetActive(!Networking.IsOwner(gameObject) && _gameState == GameState.PLAY);
-			if (_gameState == GameState.FINISH)
-			{
-				Networking.SetOwner(Networking.LocalPlayer, gameObject);
-			}*/
 		}
 
 		/// <summary>
@@ -188,6 +259,9 @@ namespace myro.arcade
 		/// </summary>
 		public void PlayerDroppedJoystick()
 		{
+			if (NetworkCalling.InNetworkCall || !Networking.IsOwner(gameObject))
+				return;
+
 			_joystickGrabbed = false;
 			RequestSerialization();
 		}
@@ -196,24 +270,55 @@ namespace myro.arcade
 		public void OnPlayerEnteredArea()
 		{
 			_isPlayerInArea = true;
+			if (!_localSession)
+				ApplySpectatorSnapshot(true);
 		}
 
 		public void OnPlayerExitedArea()
 		{
 			_isPlayerInArea = false;
+			_interpolating = false;
+			if (!_localSession)
+				Music.Stop();
 		}
 
 		public override void OnOwnershipTransferred(VRCPlayerApi player)
 		{
-			if (!player.isLocal)
+			if (player.isLocal)
 			{
-				_currentFruit = null;
+				SendCustomEventDelayedFrames(nameof(_RecoverAbandonedGame), 1);
 			}
+			else
+			{
+				_localSession = false;
+				ClearLocalFruits();
+				ApplySpectatorSnapshot(true);
+			}
+		}
+
+		public void _RecoverAbandonedGame()
+		{
+			if (!Networking.IsOwner(gameObject) || _localSession)
+				return;
+
+			_joystickGrabbed = false;
+			if (_gameState == GameState.PLAY)
+			{
+				_gameState = GameState.FINISH;
+				_score = 0;
+				_gameGeneration++;
+				_fruitIds = new int[0];
+				_positionFruits = new Vector3[0];
+				_rotationFruits = new Quaternion[0];
+				_rankFruits = new short[0];
+				ApplySpectatorSnapshot(true);
+			}
+			RequestSerialization();
 		}
 
 		public void OnPress()
 		{
-			if (!Networking.IsOwner(gameObject))
+			if (!Networking.IsOwner(gameObject) || !_joystickGrabbed || NetworkCalling.InNetworkCall)
 				return;
 
 			if (_gameState == GameState.PLAY)
@@ -235,7 +340,7 @@ namespace myro.arcade
 
 		public void OnResetPressed()
 		{
-			if (_joystickGrabbed)
+			if (_joystickGrabbed || NetworkCalling.InNetworkCall)
 				return;
 
 			if (!Networking.IsOwner(gameObject))
@@ -246,8 +351,13 @@ namespace myro.arcade
 
 
 
-		// Here, OnDeserialization should only be called for the remote player
 		public override void OnDeserialization()
+		{
+			if (!_localSession)
+				ApplySpectatorSnapshot(false);
+		}
+
+		private void ApplySpectatorSnapshot(bool snap)
 		{
 			if (!_isPlayerInArea)
 				return;
@@ -258,55 +368,105 @@ namespace myro.arcade
 				Music.Stop();
 
 			UpdateUI();
+			_interpolating = false;
 
-			if (_instantiatedFruits == null)
+			int count = _fruitIds.Length;
+			if (_positionFruits.Length != count || _rotationFruits.Length != count || _rankFruits.Length != count)
+				return;
+
+			if (_displayedGeneration != _gameGeneration)
 			{
-				_instantiatedFruits = new DataList();
+				ClearSpectatorFruits();
+				_displayedGeneration = _gameGeneration;
+				snap = true;
 			}
 
-			int numberOfSyncedFruits = _positionFruits.Length;
+			snap = snap || _gameState != GameState.PLAY;
+			float now = Time.time;
+			_interpolationDuration = _lastSnapshotTime > 0
+				? Mathf.Clamp(now - _lastSnapshotTime, SYNCING_RATE * 0.75f, SYNCING_RATE * 2f)
+				: SYNCING_RATE;
+			_lastSnapshotTime = now;
 
-			//first for-loop to check if all references are valid, this is to prevent possible errors
-			for (int i = _instantiatedFruits.Count - 1; i >= 0; i--)
+			// Both ID arrays are in creation order. Remove views absent from the new sample.
+			int next = 0;
+			for (int i = 0; i < _displayedIds.Length; i++)
 			{
-				Fruit fruit = (Fruit)_instantiatedFruits[i].Reference;
-				if (!Utilities.IsValid(fruit))
+				int id = _displayedIds[i];
+				while (next < count && _fruitIds[next] < id)
+					next++;
+
+				if (next == count || _fruitIds[next] != id)
 				{
-					_instantiatedFruits.RemoveAt(i);
+					if (_spectatorFruits.TryGetValue(id, out DataToken view))
+					{
+						Fruit fruit = (Fruit)view.Reference;
+						if (fruit)
+						{
+							fruit.gameObject.SetActive(false);
+							Destroy(fruit.gameObject);
+						}
+					}
+					_spectatorFruits.Remove(id);
 				}
 			}
 
-			if (_instantiatedFruits.Count < numberOfSyncedFruits)
+			if (_displayedIds.Length != count)
 			{
-				//Here we need to instantiate more fruits
-				for (int i = 0; i < numberOfSyncedFruits - _instantiatedFruits.Count; i++)
-				{
-					InstantiateNewFruitAt(0, false); //the settings will be set later
-				}
+				_displayedIds = new int[count];
+				_displayedFruits = new Fruit[count];
+				_interpolationPositions = new Vector3[count];
+				_interpolationRotations = new Quaternion[count];
 			}
-			else if (_instantiatedFruits.Count > numberOfSyncedFruits)
+
+			for (int i = 0; i < count; i++)
 			{
-				//Here we need to destroy a few fruits
-				for (int i = 0; i < _instantiatedFruits.Count - numberOfSyncedFruits; i++)
+				int id = _fruitIds[i];
+				Fruit fruit = null;
+				if (_spectatorFruits.TryGetValue(id, out DataToken view))
+					fruit = (Fruit)view.Reference;
+
+				if (!fruit)
 				{
-					Fruit fruit = (Fruit)_instantiatedFruits[0].Reference;
+					fruit = CreateFruit(_rankFruits[i], false);
+					fruit.enabled = false;
+					fruit.transform.SetLocalPositionAndRotation(_positionFruits[i], _rotationFruits[i]);
+					_spectatorFruits[id] = fruit;
+				}
+				else if (snap)
+				{
+					fruit.transform.SetLocalPositionAndRotation(_positionFruits[i], _rotationFruits[i]);
+				}
+
+				_displayedIds[i] = id;
+				_displayedFruits[i] = fruit;
+				_interpolationPositions[i] = fruit.transform.localPosition;
+				_interpolationRotations[i] = fruit.transform.localRotation;
+			}
+
+			_interpolating = !snap && count > 0;
+		}
+
+		private void ClearSpectatorFruits()
+		{
+			for (int i = 0; i < _displayedFruits.Length; i++)
+			{
+				Fruit fruit = _displayedFruits[i];
+				if (fruit)
+				{
+					fruit.gameObject.SetActive(false);
 					Destroy(fruit.gameObject);
-					_instantiatedFruits.RemoveAt(0);
 				}
 			}
 
-			for (int i = 0; i < numberOfSyncedFruits; i++)
-			{
-				if (_instantiatedFruits[i].Error == DataError.None)
-				{
-					//Now we update each fruit
-					Fruit fruit = (Fruit)_instantiatedFruits[i].Reference;
-					fruit.transform.localPosition = _positionFruits[i];
-					fruit.transform.localRotation = _rotationFruits[i];
-					fruit.SetRank(_rankFruits[i]);
-					fruit.enabled = false; //the scripts does not need to be enabled for the remote player
-				}
-			}
+			_spectatorFruits.Clear();
+			_displayedIds = new int[0];
+			_displayedFruits = new Fruit[0];
+			_interpolationPositions = new Vector3[0];
+			_interpolationRotations = new Quaternion[0];
+			_displayedGeneration = -1;
+			_lastSnapshotTime = 0;
+			_interpolating = false;
 		}
 
 		#endregion
@@ -341,13 +501,14 @@ namespace myro.arcade
 
 		public void GameOver()
 		{
-			bool finishedLocalGame = _gameState == GameState.PLAY && Networking.IsOwner(gameObject)
-				&& !NetworkCalling.InNetworkCall;
+			if (_gameState != GameState.PLAY || !_localSession || !Networking.IsOwner(gameObject) || NetworkCalling.InNetworkCall)
+				return;
+
 			Music.Stop();
 
 			if (_currentFruit != null)
 			{
-				Destroy(_currentFruit.gameObject);
+				DestroyFruit(_currentFruit);
 				_currentFruit = null;
 			}
 			_gameState = GameState.FINISH;
@@ -369,7 +530,7 @@ namespace myro.arcade
 				}
 			}
 
-			if (finishedLocalGame && _score > 32)
+			if (_score > 32)
 			{
 				SendCustomNetworkEvent(NetworkEventTarget.All, nameof(SubmitFinishedRun),
 					(long)_score, Networking.GetNetworkDateTime().Ticks);
@@ -394,11 +555,18 @@ namespace myro.arcade
 
 		public Fruit InstantiateNewFruitAt(short rank, bool isFused)
 		{
-			Fruit newFruit = Instantiate(FruitPrefab).GetComponent<Fruit>();
-			newFruit.Construct(Root, this, rank, transform.lossyScale.x, DeathZone.localPosition.y, isFused);
+			Fruit newFruit = CreateFruit(rank, isFused);
+			newFruit.SnapshotId = ++_nextFruitId;
 			_instantiatedFruits.Add(newFruit);
 			AddToScore(1 << rank);
 			return newFruit;
+		}
+
+		private Fruit CreateFruit(short rank, bool isFused)
+		{
+			Fruit fruit = Instantiate(FruitPrefab).GetComponent<Fruit>();
+			fruit.Construct(Root, this, rank, transform.lossyScale.x, DeathZone.localPosition.y, isFused);
+			return fruit;
 		}
 
 		internal void DestroyFruit(Fruit anotherFruit)
@@ -410,9 +578,23 @@ namespace myro.arcade
 		private void Update()
 		{
 			if (_currentFruit != null)
-			{
 				_currentFruit.transform.localPosition = GetCursorPosition();
+
+			if (!_interpolating)
+				return;
+
+			float step = Mathf.Clamp01((Time.time - _lastSnapshotTime) / _interpolationDuration);
+			for (int i = 0; i < _displayedFruits.Length; i++)
+			{
+				Fruit fruit = _displayedFruits[i];
+				if (fruit)
+				{
+					fruit.transform.SetLocalPositionAndRotation(
+						Vector3.Lerp(_interpolationPositions[i], _positionFruits[i], step),
+						Quaternion.Slerp(_interpolationRotations[i], _rotationFruits[i], step));
+				}
 			}
+			_interpolating = step < 1f;
 		}
 
 		public void ReadyForNextFruit()
