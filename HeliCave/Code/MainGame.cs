@@ -85,6 +85,9 @@ namespace myro.arcade
 		private bool _gameStarted;
 
 		private double _timePlayed;
+		private double _roundTimePlayed;
+		private const float OriginalUpdateRate = 60f;
+		private const float VerticalAcceleration = 1f / 16f;
 
 		private float _distanceBetweenEachWall;
 		private float _currentTraveledDistanceByWall;
@@ -444,6 +447,7 @@ namespace myro.arcade
 
 		private void SetNewRoundTimer()
 		{
+			_roundTimePlayed = 0;
 			_startRoundTime = Networking.GetServerTimeInSeconds() + 4.0f;
 		}
 
@@ -488,15 +492,8 @@ namespace myro.arcade
 			{
 				if (!_gameStarted)
 				{
-					if (Networking.GetServerTimeInSeconds() > _startRoundTime)
-					{
-						TimerTxt.text = "";
-					}
-					else
-					{
-						long remainingTime = (long)(_startRoundTime - Networking.GetServerTimeInSeconds());
-						TimerTxt.text = remainingTime == 0 ? "GO!" : remainingTime.ToString();
-					}
+					long remainingTime = (long)(_startRoundTime - Networking.GetServerTimeInSeconds());
+					TimerTxt.text = remainingTime <= 0 ? "GO!" : remainingTime.ToString();
 				}
 
 				if (GameSettingsInstance.GameDuration != 0)
@@ -509,17 +506,21 @@ namespace myro.arcade
 
 		private void Update()
 		{
+			if (_gameState == GameState.PLAY && _isPlayerInArea)
+				UpdateIngameUI();
+		}
 
+		private void FixedUpdate()
+		{
 			if (_gameState != GameState.PLAY || !_isPlayerInArea)
 			{
 				return;
 			}
 
-			UpdateIngameUI();
-
 			if (!_gameStarted && Networking.GetServerTimeInSeconds() > _startRoundTime)
 			{
 				_gameStarted = true;
+				TimerTxt.text = "";
 				if (IsLocalPlayerPlaying())
 				{
 					SyncPlayer();
@@ -532,34 +533,39 @@ namespace myro.arcade
 				return;
 			}
 
-			//calculating score, progress and broadness of the cave
-			_timePlayed += Time.deltaTime;
-			SetDistanceTopAndBottomWall(1.0f - (float)(Networking.GetServerTimeInSeconds() - _startRoundTime) / GameSettingsInstance.GameDuration);
+			float step = Time.fixedDeltaTime;
+			int duration = GameSettingsInstance.GameDuration;
+			bool localPlayer = IsLocalPlayerPlaying();
+			if (localPlayer && duration > 0)
+				step = Mathf.Min(step, (float)(duration - _timePlayed));
 
-			if (IsLocalPlayerPlaying())
+			_timePlayed += step;
+			_roundTimePlayed += step;
+			double roundAge = localPlayer ? _roundTimePlayed : Networking.GetServerTimeInSeconds() - _startRoundTime;
+			SetDistanceTopAndBottomWall(duration > 0 ? 1f - Mathf.Clamp01((float)roundAge / duration) : 1f);
+
+			if (localPlayer)
 			{
-				_currentScore += (float)(Networking.GetServerTimeInMilliseconds() / 1000.0f - _startRoundTime);
+				// Integrate round age while matching the original 60 FPS score scale.
+				float scoringAge = (float)roundAge - step * 0.5f + 0.5f / OriginalUpdateRate;
+				_currentScore += scoringAge * step * OriginalUpdateRate;
 
-				//Check if the game is finished
-				if (_timePlayed > GameSettingsInstance.GameDuration)
+				if (duration > 0 && _timePlayed >= duration)
 				{
 					_gameState = GameState.FINISH;
 					_inputBlocked = true;
 					SendCustomEventDelayedSeconds(nameof(UnlockControls), 2.0f);
 					RequestSerialization();
 					HandleOnDeserialization();
-				}
-				//Applying forces to the helicopter
-				_spawnedControllable.transform.localPosition += new Vector3(0, _currentUpSpeed, 0);
-				if (_buttonPressed)
-				{
-					_currentUpSpeed += Time.deltaTime / 16.0f;
-				}
-				else
-				{
-					_currentUpSpeed -= Time.deltaTime / 16.0f;
+					return;
 				}
 
+				// Match the original displacement at 60 FPS and use the mean speed during each physics step.
+				float acceleration = _buttonPressed ? VerticalAcceleration : -VerticalAcceleration;
+				float nextSpeed = _currentUpSpeed + acceleration * step;
+				float meanSpeed = (_currentUpSpeed + nextSpeed - acceleration / OriginalUpdateRate) * 0.5f;
+				_spawnedControllable.transform.localPosition += new Vector3(0, meanSpeed * step * OriginalUpdateRate, 0);
+				_currentUpSpeed = nextSpeed;
 
 				SoundEffectHelicopter.pitch = Mathf.Clamp((_currentUpSpeed + 1) + _currentUpSpeed * 20, 0.2f, 1.8f);
 
@@ -570,7 +576,7 @@ namespace myro.arcade
 			}
 				
 			//Moving the walls
-			float direction = -Time.deltaTime;
+			float direction = -step;
 			int startPosition = GetIndexFirstWall();
 
 			for (int i = 0; i < GameSettingsInstance.NumberWalls; i++)
