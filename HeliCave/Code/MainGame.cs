@@ -77,13 +77,13 @@ namespace myro.arcade
 		private int _currentSeed;
 
 		[UdonSynced]
-		private double _startGameTime;
-		[UdonSynced]
 		private double _startRoundTime;
 		[UdonSynced]
 		private Vector3 _positionPlayer;
 		[UdonSynced]
 		private float _currentScore;
+		[UdonSynced]
+		private float _syncedTimePlayed;
 		private bool _gameStarted;
 
 		private double _timePlayed;
@@ -98,11 +98,6 @@ namespace myro.arcade
 		private float _currentDistanceBetweenTopAndBottomWall;
 		private float _currentMiddleWallPosition;
 
-		private float _currentTime;
-		private int _currentFrameSinceNewGame;
-		
-
-
 		private bool _buttonPressed;
 		
 		private bool _gameCanBeStarted;
@@ -110,12 +105,19 @@ namespace myro.arcade
 
 		private bool _inputBlocked;
 		private bool _hasLocalPlayer;
+		private long _shownTimer = long.MinValue;
+		private long _shownProgress = -1;
+		private long _shownScore = -1;
 
-		void Start()
+		private void PrepareGameObjects()
 		{
+			if (_spawnedControllable)
+				return;
+
 			SpawnWalls();
 			SpawnPawn();
-			ResetGame();
+			InitNextRoundValues();
+			ShowCanvas(CanvasPressStart);
 		}
 
 		private void ShowCanvas(GameObject canvasToShow)
@@ -148,7 +150,6 @@ namespace myro.arcade
 				_spawnedWallsBottom[GameSettingsInstance.NumberWalls - i - 1] = objBottom;
 				_spawnedWallsTop[GameSettingsInstance.NumberWalls - i - 1] = objTop;
 
-				//objBottom.transform.localRotation = new Quaternion(0, 0, 180, 0);
 			}
 		}
 
@@ -158,6 +159,7 @@ namespace myro.arcade
 				return;
 
 			_hasLocalPlayer = true;
+			PrepareGameObjects();
 			if (_gameState == GameState.PAUSE && IsLocalPlayerPlaying())
 			{
 				_gameState = GameState.PLAY;
@@ -175,7 +177,7 @@ namespace myro.arcade
 		private void SpawnPawn()
 		{
 			_spawnedControllable = Instantiate(PrefabControllable);
-			_spawnedControllable.transform.parent = gameObject.transform;
+			_spawnedControllable.transform.parent = PawnDefaultPosition.parent;
 			_spawnedControllable.transform.localScale = new Vector3(1, 1, 1);
 		}
 
@@ -186,29 +188,13 @@ namespace myro.arcade
 
 			float positionY = _currentDistanceBetweenTopAndBottomWall * (shouldScaleToTop ? 1 : -1) + _currentMiddleWallPosition;
 
-			wall.transform.localPosition = new Vector3(0, positionY, 0);
-
-			MoveWall(wall, positionX, shouldScaleToTop);
-		}
-
-		private void MoveWall(GameObject wall, float directionX, bool shouldScaleToTop)
-		{
-			if (wall == null)
-				return;
-
-			float positionY = wall.transform.localPosition.y;
-			float requiredWidth = (RightBoundary.localPosition - LeftBoundary.localPosition).x / (GameSettingsInstance.NumberWalls - 1);
 			float requiredHeight = shouldScaleToTop
 				? TopBoundary.localPosition.y - positionY
 				: positionY - BottomBoundary.localPosition.y;
 
-			Vector3 newPosition = new Vector3(wall.transform.localPosition.x, positionY, 0);
-			newPosition += new Vector3(directionX, 0, 0);
-
-			wall.transform.localRotation = new Quaternion(0, 0, shouldScaleToTop ? 0 : 180, 0);
-			wall.transform.localScale = new Vector3(requiredWidth / _boundingBoxPrefabWall.x, requiredHeight / _boundingBoxPrefabWall.y, 1);
-			wall.transform.localPosition = newPosition;
-			//TODO adapt position and scaling on x axis so there's no "bleeding"
+			wall.transform.localRotation = shouldScaleToTop ? Quaternion.identity : Quaternion.Euler(0, 0, 180);
+			wall.transform.localScale = new Vector3(_distanceBetweenEachWall / _boundingBoxPrefabWall.x, requiredHeight / _boundingBoxPrefabWall.y, 1);
+			wall.transform.localPosition = new Vector3(positionX, positionY, 0);
 		}
 
 		private GameObject SpawnWall()
@@ -256,9 +242,10 @@ namespace myro.arcade
 
 		private void HandleOnDeserialization()
 		{
-			if (!_isPlayerInArea)
+			if (!_isPlayerInArea && !HasLocalGame())
 				return;
 
+			PrepareGameObjects();
 			CanvasScoreboard.SetActive(_gameState == GameState.START_SCREEN 
 				|| _gameState == GameState.PAUSE
 				|| _gameState == GameState.FINISH);
@@ -317,7 +304,7 @@ namespace myro.arcade
 
 		public void ResetIfOwner()
 		{
-			if (IsLocalPlayerPlaying())
+			if (IsLocalPlayerPlaying() && !NetworkCalling.InNetworkCall)
 			{
 				PrepareResetGame();
 			}
@@ -328,6 +315,7 @@ namespace myro.arcade
 			ShowCanvas(CanvasPressStart);
 			_timePlayed = 0;
 			_currentScore = 0;
+			_syncedTimePlayed = 0;
 			_startRoundTime = 0;
 			Music.gameObject.SetActive(false);
 			_inputBlocked = false;
@@ -349,11 +337,15 @@ namespace myro.arcade
 			_spawnedControllable.transform.localRotation = Quaternion.Euler(new Vector3(0, 0, 0));
 			_spawnedControllable.transform.localPosition = PawnDefaultPosition.localPosition;
 			_gameStarted = false;
+			_shownTimer = long.MinValue;
 			SoundEffectHelicopter.gameObject.SetActive(false);
 		}
 
 		public void PrepareResetGame()
 		{
+			if (!IsLocalPlayerPlaying() || NetworkCalling.InNetworkCall)
+				return;
+
 			_gameState = 0;
 			RequestSerialization();
 			HandleOnDeserialization();
@@ -413,7 +405,6 @@ namespace myro.arcade
 					if (_gameState == GameState.PLAY)
 					{
 						InitNewRound();
-						_startGameTime = _startRoundTime;
 					}
 					else if (_gameState == GameState.FINISH)
 					{
@@ -430,18 +421,53 @@ namespace myro.arcade
 		public void OnPlayerEnteredArea()
 		{
 			_isPlayerInArea = true;
+			if (!HasLocalGame())
+				_gameStateSaved = (GameState)(-1);
+			HandleOnDeserialization();
+			if (HasLocalGame())
+			{
+				PlayMusic(true);
+				SoundEffectHelicopter.gameObject.SetActive(_gameStarted);
+			}
 		}
 
 		public void OnPlayerExitedArea()
 		{
 			_isPlayerInArea = false;
+			PlayMusic(false);
+			SoundEffectHelicopter.gameObject.SetActive(false);
+		}
+
+		public bool HasLocalGame()
+		{
+			return _hasLocalPlayer && _gameState == GameState.PLAY && Networking.IsOwner(gameObject);
+		}
+
+		public override void OnOwnershipTransferred(VRCPlayerApi player)
+		{
+			if (!player.isLocal)
+			{
+				_hasLocalPlayer = false;
+				_buttonPressed = false;
+				return;
+			}
+
+			SendCustomEventDelayedFrames(nameof(_RecoverAbandonedGame), 1);
+		}
+
+		public void _RecoverAbandonedGame()
+		{
+			if (Networking.IsOwner(gameObject) && !_hasLocalPlayer
+				&& (_gameState == GameState.PLAY || _gameState == GameState.PAUSE || _gameState == GameState.EXPLANATIONS))
+				PrepareResetGame();
 		}
 
 		public void SyncPlayer()
 		{
-			if (_gameState == GameState.PLAY && _gameStarted)
+			if (HasLocalGame() && _gameStarted)
 			{
 				_positionPlayer = _spawnedControllable.transform.localPosition;
+				_syncedTimePlayed = (float)_timePlayed;
 				RequestSerialization();
 				SendCustomEventDelayedSeconds(nameof(SyncPlayer), 0.2f);
 			}
@@ -460,12 +486,14 @@ namespace myro.arcade
 		private void SetNewRoundTimer()
 		{
 			_roundTimePlayed = 0;
+			_shownTimer = long.MinValue;
 			_startRoundTime = Networking.GetServerTimeInSeconds() + 4.0f;
 		}
 
 		public void OnRelease()
 		{
-			_buttonPressed = false;
+			if (!NetworkCalling.InNetworkCall)
+				_buttonPressed = false;
 		}
 
 		private int GetIndexFirstWall()
@@ -477,10 +505,9 @@ namespace myro.arcade
 		{
 			if (_gameStarted)
 			{
-				//Random.State previousState = Random.state; //Uncomment once it's exposed to Udon
-				Random.InitState(_currentSeed);
-
-				float newDirection = Random.Range(-0.7f, 0.7f);
+				// Advance a cabinet-local seed so wall generation doesn't change Unity's shared random state.
+				_currentSeed = (int)((_currentSeed * 1664525L + 1013904223L) & 0xffffffL);
+				float newDirection = _currentSeed * (1.4f / 0xffffff) - 0.7f;
 				_currentMiddleWallPosition +=  newDirection;
 
 				if (_currentMiddleWallPosition + _currentDistanceBetweenTopAndBottomWall > TopBoundary.localPosition.y || _currentMiddleWallPosition - _currentDistanceBetweenTopAndBottomWall < BottomBoundary.localPosition.y)
@@ -488,8 +515,6 @@ namespace myro.arcade
 					_currentMiddleWallPosition -= 2 * newDirection;
 				}
 
-				_currentSeed = GetNextSeed();
-				//Random.state = previousState;  //Uncomment once it's exposed to Udon
 			}
 		}
 
@@ -505,14 +530,29 @@ namespace myro.arcade
 				if (!_gameStarted)
 				{
 					long remainingTime = (long)(_startRoundTime - Networking.GetServerTimeInSeconds());
-					TimerTxt.text = remainingTime <= 0 ? "GO!" : remainingTime.ToString();
+					if (_shownTimer != remainingTime)
+					{
+						_shownTimer = remainingTime;
+						TimerTxt.text = remainingTime <= 0 ? "GO!" : remainingTime.ToString();
+					}
 				}
 
 				if (GameSettingsInstance.GameDuration != 0)
 				{
-					ProgressTxt.text = $"Progress : {(long)(_timePlayed * 100.0f / GameSettingsInstance.GameDuration)}%";
+					double timePlayed = HasLocalGame() ? _timePlayed : _syncedTimePlayed;
+					long progress = (long)(timePlayed * 100.0f / GameSettingsInstance.GameDuration);
+					if (_shownProgress != progress)
+					{
+						_shownProgress = progress;
+						ProgressTxt.text = $"Progress : {progress}%";
+					}
 				}
-				ScoreTxt.text = ((long)_currentScore).ToString("D14");
+				long score = (long)_currentScore;
+				if (_shownScore != score)
+				{
+					_shownScore = score;
+					ScoreTxt.text = score.ToString("D14");
+				}
 			}
 		}
 
@@ -524,7 +564,7 @@ namespace myro.arcade
 
 		private void FixedUpdate()
 		{
-			if (_gameState != GameState.PLAY || !_isPlayerInArea)
+			if (_gameState != GameState.PLAY || (!_isPlayerInArea && !HasLocalGame()))
 			{
 				return;
 			}
@@ -537,7 +577,7 @@ namespace myro.arcade
 				{
 					SyncPlayer();
 				}
-				SoundEffectHelicopter.gameObject.SetActive(true);
+				SoundEffectHelicopter.gameObject.SetActive(_isPlayerInArea);
 			}
 
 			if (!_gameStarted)
@@ -551,8 +591,11 @@ namespace myro.arcade
 			if (localPlayer && duration > 0)
 				step = Mathf.Min(step, (float)(duration - _timePlayed));
 
-			_timePlayed += step;
-			_roundTimePlayed += step;
+			if (localPlayer)
+			{
+				_timePlayed += step;
+				_roundTimePlayed += step;
+			}
 			double roundAge = localPlayer ? _roundTimePlayed : Networking.GetServerTimeInSeconds() - _startRoundTime;
 			SetDistanceTopAndBottomWall(duration > 0 ? 1f - Mathf.Clamp01((float)roundAge / duration) : 1f);
 
@@ -599,8 +642,8 @@ namespace myro.arcade
 				GameObject objBottom = _spawnedWallsBottom[indexToUse];
 				GameObject objTop = _spawnedWallsTop[indexToUse];
 
-				MoveWall(objBottom, direction, false);
-				MoveWall(objTop, direction, true);
+				objBottom.transform.localPosition += Vector3.right * direction;
+				objTop.transform.localPosition += Vector3.right * direction;
 			}
 
 			_currentTraveledDistanceByWall += -direction;
@@ -657,7 +700,7 @@ namespace myro.arcade
 
 		public void Crashed()
 		{
-			if (IsLocalPlayerPlaying())
+			if (HasLocalGame() && _gameStarted && !NetworkCalling.InNetworkCall)
 			{
 				InitNewRound();
 

@@ -60,6 +60,7 @@ namespace myro.arcade
 
 		public void OnDropEvent()
 		{
+			_joystickLoop.enabled = false;
 			HoloJoystick.SetActive(false);
 		}
 

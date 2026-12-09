@@ -113,6 +113,11 @@ namespace myro.arcade
 			return _gameState;
 		}
 
+		public bool HasLocalGame()
+		{
+			return _localSession && _gameState == GameState.PLAY && Networking.IsOwner(gameObject);
+		}
+
 		public void NewFruit()
 		{
 			short rank = UpdateNextFruitViewAndReturnCurrentRank();
@@ -143,7 +148,8 @@ namespace myro.arcade
 			RequestSerialization();
 			ScheduleSync();
 			UpdateUIState();
-			Music.Play();
+			if (_isPlayerInArea)
+				Music.Play();
 		}
 
 		private void ClearLocalFruits()
@@ -272,14 +278,15 @@ namespace myro.arcade
 			_isPlayerInArea = true;
 			if (!_localSession)
 				ApplySpectatorSnapshot(true);
+			else if (_gameState == GameState.PLAY && !Music.isPlaying)
+				Music.Play();
 		}
 
 		public void OnPlayerExitedArea()
 		{
 			_isPlayerInArea = false;
 			_interpolating = false;
-			if (!_localSession)
-				Music.Stop();
+			Music.Stop();
 		}
 
 		public override void OnOwnershipTransferred(VRCPlayerApi player)
