@@ -1,5 +1,4 @@
 ﻿
-using System;
 using TMPro;
 using UdonSharp;
 using UnityEngine;
@@ -48,33 +47,6 @@ namespace myro.arcade
 			}
 		}
 
-		/// <summary>
-		/// Converts a dt[str] = str data dictionary to dt[int] = str, because TrySerialize can only serialize string keys, so you need to convert the string back to int
-		/// </summary>
-		/// <param name="dt"></param>
-		/// <returns></returns>
-		private DataDictionary GetNumberIndexedDT(DataDictionary dt)
-		{
-			DataDictionary ret = new DataDictionary();
-			DataList keys = dt.GetKeys();
-
-			for (int i = 0; i < keys.Count; i++)
-			{
-				ret[Convert.ToInt32((keys[i].String))] = dt[keys[i]]; 
-			}
-			return ret;
-		}
-
-		private DataList InvertDataList(DataList dl)
-		{
-			DataList ret = new DataList();
-			for (int i = dl.Count - 1; i >= 0; i--)
-			{
-				ret.Add(dl[i]);
-			}
-			return ret;
-		}
-
 		private string FormatName(string name)
 		{
 			if (UpperCaseNames)
@@ -91,42 +63,27 @@ namespace myro.arcade
 			if (!_scoreboardReference)
 				return;
 
-			DataDictionary ranking = GetNumberIndexedDT(_scoreboardReference.GetRanking());
-			//the format is ranking[score (int)] = name (str)
-
-			DataList scores = ranking.GetKeys();
-			scores.Sort();
-			scores = InvertDataList(scores);
-
-			int numberScores = scores.Count;
+			DataList ranking = _scoreboardReference.GetRanking();
 
 			if (TextScoreboard)
 			{
-				TextScoreboard.text = "";
-				numberScores = Mathf.Clamp(numberScores, 0, 10); //we only want to show the first 10 scores
+				string text = "";
+				int numberScores = Mathf.Min(ranking.Count, 10);
 				for (int scoreIndex = 0; scoreIndex < numberScores; scoreIndex++)
 				{
-					string name = ranking[scores[scoreIndex]].String;
-					string score = scores[scoreIndex].Int.ToString();
-
-					name = FormatName(name);
-					TextScoreboard.text += $"{name} {score}\n";
+					DataList entry = ranking[scoreIndex].DataList;
+					text += $"{FormatName(entry[1].String)} {entry[2].String}\n";
 				}
+				TextScoreboard.text = text;
 			}
 			else
 			{
-				int numberFields = Names.Length;
-				
+				int numberFields = Mathf.Min(Names.Length, Scores.Length);
 				for (int fieldIndex = 0; fieldIndex < numberFields; fieldIndex++)
 				{
-					bool hasScoreAtPosition = fieldIndex < numberScores;
-					string name = hasScoreAtPosition ? ranking[scores[fieldIndex]].String : "";
-					string score = hasScoreAtPosition ? scores[fieldIndex].Int.ToString() : "";
-
-					name = FormatName(name);
-
-					Names[fieldIndex].text = name;
-					Scores[fieldIndex].text = score;
+					DataList entry = fieldIndex < ranking.Count ? ranking[fieldIndex].DataList : null;
+					Names[fieldIndex].text = entry == null ? "" : FormatName(entry[1].String);
+					Scores[fieldIndex].text = entry == null ? "" : entry[2].String;
 				}
 			}
 		}

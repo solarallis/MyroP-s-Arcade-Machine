@@ -4,8 +4,10 @@ using UdonSharp;
 using UnityEngine;
 using UnityEngine.UI;
 using VRC.SDK3.Data;
+using VRC.SDK3.UdonNetworkCalling;
 using VRC.SDKBase;
 using VRC.Udon;
+using VRC.Udon.Common.Interfaces;
 
 namespace myro.arcade
 {
@@ -339,6 +341,8 @@ namespace myro.arcade
 
 		public void GameOver()
 		{
+			bool finishedLocalGame = _gameState == GameState.PLAY && Networking.IsOwner(gameObject)
+				&& !NetworkCalling.InNetworkCall;
 			Music.Stop();
 
 			if (_currentFruit != null)
@@ -365,12 +369,27 @@ namespace myro.arcade
 				}
 			}
 
-			if (_score > 32 && MelonGameSettingsInstance.SharedScoreboardPrefab)
+			if (finishedLocalGame && _score > 32)
 			{
-				MelonGameSettingsInstance.SharedScoreboardPrefab.Insert(Networking.LocalPlayer, _score);
+				SendCustomNetworkEvent(NetworkEventTarget.All, nameof(SubmitFinishedRun),
+					(long)_score, Networking.GetNetworkDateTime().Ticks);
 			}
 
 			RequestSerialization();
+		}
+
+		[NetworkCallable(maxEventsPerSecond: 2)]
+		public void SubmitFinishedRun(long score, long finishedAt)
+		{
+			if (score <= 32)
+				return;
+
+			SharedScoreboard board = MelonGameSettingsInstance.SharedScoreboardPrefab;
+			if (!board)
+				board = GetComponentInChildren<SharedScoreboard>(true);
+
+			if (board)
+				board.RecordFinishedRun(gameObject, score, finishedAt);
 		}
 
 		public Fruit InstantiateNewFruitAt(short rank, bool isFused)

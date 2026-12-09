@@ -2,8 +2,10 @@
 using UdonSharp;
 using UnityEngine;
 using UnityEngine.UI;
+using VRC.SDK3.UdonNetworkCalling;
 using VRC.SDKBase;
 using VRC.Udon;
+using VRC.Udon.Common.Interfaces;
 
 namespace myro.arcade
 {
@@ -107,6 +109,7 @@ namespace myro.arcade
 		private float _currentUpSpeed;
 
 		private bool _inputBlocked;
+		private bool _hasLocalPlayer;
 
 		void Start()
 		{
@@ -151,6 +154,10 @@ namespace myro.arcade
 
 		public void PlayerPickedUpJoystick()
 		{
+			if (NetworkCalling.InNetworkCall)
+				return;
+
+			_hasLocalPlayer = true;
 			if (_gameState == GameState.PAUSE && IsLocalPlayerPlaying())
 			{
 				_gameState = GameState.PLAY;
@@ -304,8 +311,6 @@ namespace myro.arcade
 				FinalScoreTxt.text = ((long) _currentScore).ToString();
 				InitNextRoundValues();
 
-				if (GameSettingsInstance.SharedScoreboardPrefab)
-					GameSettingsInstance.SharedScoreboardPrefab.Insert(Networking.LocalPlayer, (long) _currentScore);
 			}
 			_gameStateSaved = _gameState;
 		}
@@ -356,6 +361,13 @@ namespace myro.arcade
 
 		public void PlayerDroppedJoystick()
 		{
+			if (NetworkCalling.InNetworkCall)
+				return;
+
+			_hasLocalPlayer = false;
+			if (!Networking.IsOwner(gameObject))
+				return;
+
 			if (_gameState == GameState.PLAY)
 			{
 				_gameState = GameState.PAUSE;
@@ -375,7 +387,7 @@ namespace myro.arcade
 
 		public void OnPress()
 		{
-			if (_inputBlocked)
+			if (_inputBlocked || !_hasLocalPlayer || !Networking.IsOwner(gameObject) || NetworkCalling.InNetworkCall)
 			{
 				return;
 			}
@@ -535,7 +547,7 @@ namespace myro.arcade
 
 			float step = Time.fixedDeltaTime;
 			int duration = GameSettingsInstance.GameDuration;
-			bool localPlayer = IsLocalPlayerPlaying();
+			bool localPlayer = _hasLocalPlayer && IsLocalPlayerPlaying();
 			if (localPlayer && duration > 0)
 				step = Mathf.Min(step, (float)(duration - _timePlayed));
 
@@ -552,6 +564,8 @@ namespace myro.arcade
 
 				if (duration > 0 && _timePlayed >= duration)
 				{
+					SendCustomNetworkEvent(NetworkEventTarget.All, nameof(SubmitFinishedRun),
+						(long)_currentScore, Networking.GetNetworkDateTime().Ticks);
 					_gameState = GameState.FINISH;
 					_inputBlocked = true;
 					SendCustomEventDelayedSeconds(nameof(UnlockControls), 2.0f);
@@ -592,6 +606,17 @@ namespace myro.arcade
 
 			_currentTraveledDistanceByWall += -direction;
 			MoveFirstWallToLast();
+		}
+
+		[NetworkCallable(maxEventsPerSecond: 2)]
+		public void SubmitFinishedRun(long score, long finishedAt)
+		{
+			SharedScoreboard board = GameSettingsInstance.SharedScoreboardPrefab;
+			if (!board)
+				board = GetComponentInChildren<SharedScoreboard>(true);
+
+			if (board)
+				board.RecordFinishedRun(gameObject, score, finishedAt);
 		}
 
 		private void MoveFirstWallToLast()
